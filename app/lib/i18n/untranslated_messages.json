@@ -1,5 +1,6 @@
 {
   "ca": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -24,10 +25,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "cs": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -52,7 +59,12 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "de": [
@@ -81,6 +93,7 @@
   ],
 
   "es": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -105,10 +118,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "eu": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -133,10 +152,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "fr": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -161,10 +186,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "hu": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -189,10 +220,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "it": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -217,10 +254,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "nl": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -245,10 +288,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "no": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -273,10 +322,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "pl": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -301,10 +356,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "pt": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -329,10 +390,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "ru": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -357,10 +424,16 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ],
 
   "zh": [
+    "account_delete_photo_handover",
     "filter_category_deselect_hint",
     "track_transform_failed",
     "shortcut_new_trail",
@@ -385,6 +458,11 @@
     "profile_followers_empty_other_body",
     "recent_searches",
     "clear_search_history",
-    "clear_search_history_confirm"
+    "clear_search_history_confirm",
+    "photo_cover",
+    "photo_set_cover",
+    "photos_pending_upload",
+    "photos_rejected_upload",
+    "signout_photo_jobs_warning"
   ]
 }
