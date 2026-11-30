@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -123,6 +124,7 @@ class PhotoMutationService {
   static final _locks = <String, Future<void>>{};
   static final _scopeEpoch = <String, int>{};
   static final _closedScopes = <String>{};
+  static final _uploadRandom = Random.secure();
   final bool Function(PhotoTarget, String actorId, String baseUrl)?
   hasQueuedTarget;
   final _assetServers = <String>{};
@@ -177,6 +179,11 @@ class PhotoMutationService {
     }
     return '${hash.toRadixString(16).padLeft(8, '0')}${other.toRadixString(16).padLeft(8, '0')}';
   }
+
+  String _newUploadKey() => List.generate(
+    16,
+    (_) => _uploadRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
 
   List<Map<String, dynamic>> _files(Map<String, dynamic> job) =>
       (job['files'] as List).cast<Map<String, dynamic>>();
@@ -293,7 +300,13 @@ class PhotoMutationService {
       if ((entry['rejected'] == true || entry['cancelled'] == true) &&
           job['cover'] == 'pending:${entry['key']}')
         _cancelCover(job);
-      if (!_waiting(entry)) await _delete(entry['path'] as String?, docs);
+      if (_waiting(entry)) {
+        // Older journals predate keyed uploads. The write below must finish
+        // before _flush can send this newly assigned key.
+        entry['uploadKey'] ??= _newUploadKey();
+      } else {
+        await _delete(entry['path'] as String?, docs);
+      }
     }
     job['queueOwned'] ??= _files(job).any(
       (entry) =>
@@ -464,6 +477,7 @@ class PhotoMutationService {
         );
         final entry = <String, dynamic>{
           'key': key,
+          'uploadKey': _newUploadKey(),
           'sourceKey': _hash(source),
           'path': path,
           'name': p.basename(source),
@@ -839,6 +853,7 @@ class PhotoMutationService {
     Future<bool> failed(
       Object error, {
       Map<String, dynamic>? entry,
+      bool uploadKeyConflict = false,
       String? removal,
       bool cover = false,
     }) async {
@@ -902,7 +917,7 @@ class PhotoMutationService {
         await _dropFile(file, job, docs);
         return true;
       }
-      if (entry != null && isPhotoFileRejection(error)) {
+      if (entry != null && (uploadKeyConflict || isPhotoFileRejection(error))) {
         entry['rejected'] = true;
         if (removal != null) (job['removed'] as List).remove(removal);
         if (cover) job['coverPending'] = false;
@@ -964,6 +979,9 @@ class PhotoMutationService {
                 .toList(),
             target,
             filenames: missing.map((entry) => entry['name'] as String).toList(),
+            uploadKeys: missing
+                .map((entry) => entry['uploadKey'] as String)
+                .toList(),
             onProgress: (count, uploaded) async {
               for (var i = 0; i < count; i++) {
                 missing[i]['photo'] = uploaded[i];
@@ -978,8 +996,40 @@ class PhotoMutationService {
           );
         } catch (error) {
           if (splitBatch(error)) continue;
-          final remaining = missing.where(_waiting).toList();
-          if (await failed(error, entry: remaining.firstOrNull))
+          final remaining = missing.where(_waiting).firstOrNull;
+          var uploadKeyConflict = false;
+          if (error is DioException &&
+              error.response?.statusCode == 409 &&
+              allowed()) {
+            final body = error.response?.data;
+            final form = error.requestOptions.data;
+            if (body is Map &&
+                body['code'] == 'upload_key_conflict' &&
+                form is FormData &&
+                remaining != null) {
+              final keys = [
+                for (final field in form.fields)
+                  if (field.key == 'uploadKeys') field.value,
+              ];
+              final position = keys.indexOf(remaining['uploadKey'] as String);
+              if (position >= 0 && keys.length == form.files.length) {
+                uploadKeyConflict =
+                    keys.length == 1 ||
+                    _conflictFollowsPrefix(body['detail'], position);
+                if (!uploadKeyConflict) {
+                  // Isolate a conflict with an inconsistent receipt rather
+                  // than rejecting a guessed file. The keys stay unchanged.
+                  batchLimit = 1;
+                  continue;
+                }
+              }
+            }
+          }
+          if (await failed(
+            error,
+            entry: remaining,
+            uploadKeyConflict: uploadKeyConflict,
+          ))
             return result(dropped: true);
           if (transient) break;
         }
@@ -1194,6 +1244,20 @@ class PhotoMutationService {
     );
     return ((response.data as Map)['photos'] as List).cast<String>();
   }
+}
+
+bool _conflictFollowsPrefix(Object? detail, int position) {
+  if (detail == null) return position == 0;
+  if (detail is! Map) return false;
+  if (!(detail.containsKey('completedFileCount') ||
+      detail.containsKey('uploadedAssets')))
+    return position == 0;
+  final count = detail['completedFileCount'];
+  final assets = detail['uploadedAssets'];
+  return count is int &&
+      count == position &&
+      assets is List &&
+      assets.length == count;
 }
 
 bool isApiMissingTarget(Object error) {
