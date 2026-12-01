@@ -340,7 +340,7 @@ export async function trails_search_map_data(
     return { mapTrails, clusters: clusterFeatureCollection };
 }
 
-export async function trails_show(id: string, handle?: string, share?: string, loadGPX?: boolean, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response> = fetch) {
+export async function trails_show(id: string, handle?: string, share?: string, loadGPX?: boolean, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response> = fetch, publish: (saved: Trail) => void = trail.set) {
 
     const r = await f(`/api/v1/trail/${id}?` + new URLSearchParams({
         expand: "category,subcategory,subcategory.category,waypoints_via_trail,waypoints_via_trail.waypoint_assets_via_waypoint.asset,summit_logs_via_trail,summit_logs_via_trail.summit_log_assets_via_summit_log.asset,summit_logs_via_trail.author,trail_share_via_trail.actor,trail_like_via_trail,tags,author,trail_assets_via_trail.asset",
@@ -381,16 +381,16 @@ export async function trails_show(id: string, handle?: string, share?: string, l
     response.expand!.waypoints_via_trail = response.expand!.waypoints_via_trail || [];
     response.expand!.summit_logs_via_trail = response.expand!.summit_logs_via_trail?.sort((a: SummitLog, b: SummitLog) => Date.parse(a.date) - Date.parse(b.date)) || [];
 
-    trail.set(response);
+    publish(response);
 
     return response as Trail;
 }
 
-export async function trails_create(trail: Trail, photos: File[], gpx: File | Blob | null, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response> = fetch, user?: AuthRecord) {
-    return createTrailWithAssets(trail, photos, gpx, f, user);
+export async function trails_create(trail: Trail, photos: File[], gpx: File | Blob | null, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response> = fetch, user?: AuthRecord, publish?: (saved: Trail) => void) {
+    return createTrailWithAssets(trail, photos, gpx, f, user, publish);
 }
 
-async function createTrailWithAssets(trail: Trail, photos: File[], gpx: File | Blob | null, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response>, user: AuthRecord | undefined) {
+async function createTrailWithAssets(trail: Trail, photos: File[], gpx: File | Blob | null, f: (url: RequestInfo | URL, config?: RequestInit) => Promise<Response>, user: AuthRecord | undefined, publish?: (saved: Trail) => void) {
     user ??= get(currentUser)
     if (!user) {
         throw Error("Unauthenticated")
@@ -488,7 +488,7 @@ async function createTrailWithAssets(trail: Trail, photos: File[], gpx: File | B
             model = await refreshed.json();
         }
         await assets_set_trail_thumbnail(model.id!, savedPhotoOfAsset(model.photos, thumbnailAsset), f);
-        model = await trails_show(model.id!, undefined, undefined, false, f);
+        model = await trails_show(model.id!, undefined, undefined, false, f, publish);
     } catch (error) {
         // The trail already exists, even when a later photo or waypoint request
         // fails. Let the editor retry against its ID instead of creating it again.
@@ -626,11 +626,11 @@ function rememberPartiallySavedSummitLog(baseline: Trail, error: unknown) {
     if (saved?.id) rememberSavedSummitLog(baseline, saved);
 }
 
-export async function trails_update(oldTrail: Trail, newTrail: Trail, photos?: File[], gpx?: File | Blob | null, exclude?: (keyof Trail)[], loadGPX = false) {
+export async function trails_update(oldTrail: Trail, newTrail: Trail, photos?: File[], gpx?: File | Blob | null, exclude?: (keyof Trail)[], loadGPX = false, publish: (saved: Trail) => void = trail.set) {
     const completions: (() => Promise<void>)[] = [];
     const save = async () => {
         try {
-            return await updateTrailWithAssets(oldTrail, newTrail, photos, gpx, exclude, loadGPX, (complete) => completions.push(complete));
+            return await updateTrailWithAssets(oldTrail, newTrail, photos, gpx, exclude, loadGPX, publish, (complete) => completions.push(complete));
         } finally {
             for (const complete of completions) await complete();
         }
@@ -639,7 +639,7 @@ export async function trails_update(oldTrail: Trail, newTrail: Trail, photos?: F
         ? withFederationSaveBatch("trail", oldTrail.id, save) : save();
 }
 
-async function updateTrailWithAssets(oldTrail: Trail, newTrail: Trail, photos: File[] | undefined, gpx: File | Blob | null | undefined, exclude: (keyof Trail)[] | undefined, loadGPX: boolean, deferComplete: (complete: () => Promise<void>) => void) {
+async function updateTrailWithAssets(oldTrail: Trail, newTrail: Trail, photos: File[] | undefined, gpx: File | Blob | null | undefined, exclude: (keyof Trail)[] | undefined, loadGPX: boolean, publish: (saved: Trail) => void, deferComplete: (complete: () => Promise<void>) => void) {
     newTrail.photos ??= oldTrail.photos;
     newTrail.author = oldTrail.author
     const photoRemovals: (() => Promise<void>)[] = [];
@@ -811,14 +811,14 @@ async function updateTrailWithAssets(oldTrail: Trail, newTrail: Trail, photos: F
     // must not look as if it had been sent already.
     if (thumbnailChanged || assetSelectionChanged) oldTrail.thumbnail = undefined;
     if (shouldRefreshTrail) {
-        model = await trails_show(model.id!, undefined, undefined, false);
+        model = await trails_show(model.id!, undefined, undefined, false, undefined, publish);
     }
     const thumbnailCandidates = model.photos ?? newTrail.photos;
     if (thumbnailCandidates !== undefined && (thumbnailChanged || assetSelectionChanged)) {
         await assets_set_trail_thumbnail(model.id!, savedPhotoOfAsset(thumbnailCandidates, thumbnailAsset));
     }
     if (assetSelectionChanged || thumbnailChanged || photoRemovals.length || waypointUpdates.deleted.length || summitLogUpdates.deleted.length) {
-        model = await trails_show(model.id!, undefined, undefined, loadGPX);
+        model = await trails_show(model.id!, undefined, undefined, loadGPX, undefined, publish);
     } else if (loadGPX) {
         model.expand ??= {};
         model.expand.gpx_data = await fetchGPX(model);
@@ -830,7 +830,7 @@ async function updateTrailWithAssets(oldTrail: Trail, newTrail: Trail, photos: F
         }
     }
 
-    trail.set(model);
+    publish(model);
 
     return model;
 }
