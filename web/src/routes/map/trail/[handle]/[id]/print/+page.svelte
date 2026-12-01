@@ -23,6 +23,7 @@
     } from "#lib/util/print_map_capture.ts";
     import { createRect, createText } from "#lib/util/svg_util.ts";
     import QrCodeWithLogo from "#lib/vendor/qr-code-with-logos/index.js";
+    import { Chart } from "chart.js";
     import { jsPDF } from "jspdf";
     import * as M from "maplibre-gl";
     import { onMount, tick } from "svelte";
@@ -72,13 +73,13 @@
         orientations[0].value,
     );
 
-    const mapResolutionPresets = {
-        "print-quality": { ppi: 300, label: "print-map-resolution-quality" },
-        compact: { ppi: 150, label: "print-map-resolution-compact" },
+    const printResolutionPresets = {
+        "print-quality": { ppi: 300, label: "print-resolution-quality" },
+        compact: { ppi: 150, label: "print-resolution-compact" },
     } as const;
-    let selectedMapResolution = $state<keyof typeof mapResolutionPresets>("print-quality");
-    const mapResolutionOptions = $derived(
-        Object.entries(mapResolutionPresets).map(([value, { label, ppi }]) => ({
+    let selectedPrintResolution = $state<keyof typeof printResolutionPresets>("print-quality");
+    const printResolutionOptions = $derived(
+        Object.entries(printResolutionPresets).map(([value, { label, ppi }]) => ({
             text: $_(label, { values: { ppi } }),
             value,
         })),
@@ -93,7 +94,7 @@
     let scale: number = $state(1);
 
     let printLoading: boolean = $state(false);
-    let lastExportPpi = $state<number>();
+    let lastMapExportPpi = $state<number>();
 
     let includeDescription: boolean = $state(false);
     let includeWaypoints: boolean = $state(false);
@@ -189,11 +190,54 @@
         });
     }
 
+    function captureElevationProfile(
+        canvas: HTMLCanvasElement,
+        profile: { width: number; height: number },
+        targetPpi: number,
+    ) {
+        const chart = Chart.getChart(canvas);
+        if (!chart || !chart.width || !chart.height) {
+            throw new Error("Elevation profile is not ready to print");
+        }
+        const { width, height } = chart;
+        const originalDpr = chart.config.options?.devicePixelRatio;
+        const style = canvas.style.cssText;
+        const printPixels = (mm: number) => Math.ceil(mm / 25.4 * targetPpi);
+        const pixelWidth = printPixels(profile.width);
+        const pixelHeight = printPixels(profile.height);
+        // One scalar DPR covers both axes without changing the chart layout.
+        const dpr = Math.max(pixelWidth / width, pixelHeight / height);
+
+        try {
+            chart.options.devicePixelRatio = dpr;
+            // This chart has no animations or resize delay. At the same DPR,
+            // resize would skip the redraw, so draw the existing layout.
+            if (dpr === chart.currentDevicePixelRatio) chart.draw();
+            else chart.resize(width, height);
+            if (canvas.width < pixelWidth || canvas.height < pixelHeight) {
+                throw new Error("Unable to render elevation profile at print resolution");
+            }
+            const image = canvas.toDataURL("image/png");
+            if (image === "data:,") throw new Error("Unable to encode print elevation profile");
+            return image;
+        } finally {
+            // Deleting an unset option keeps Chart.js responsive to browser DPR changes.
+            if (originalDpr === undefined) delete chart.options.devicePixelRatio;
+            else chart.options.devicePixelRatio = originalDpr;
+            try {
+                chart.resize(width, height);
+            } finally {
+                canvas.style.cssText = style;
+            }
+        }
+    }
+
     async function print() {
         const mapToPrint = map;
         if (!mapToPrint || printLoading) {
             return;
         }
+        const targetPpi = printResolutionPresets[selectedPrintResolution].ppi;
         printLoading = true;
         try {
             await pendingMapLayout;
@@ -236,7 +280,7 @@
             const capture = await capturePrintMap(
                 mapToPrint,
                 docImgWidth,
-                mapResolutionPresets[selectedMapResolution].ppi,
+                targetPpi,
             );
             if (mapToPrint !== map || !mapCanvas.isConnected) return;
             updateScale(mapToPrint);
@@ -459,11 +503,14 @@
             }
             if (profile.width > 0) {
                 doc.addImage(
-                    elevationChartCanvas.toDataURL("image/png"),
+                    captureElevationProfile(elevationChartCanvas, profile, targetPpi),
+                    "PNG",
                     width - profile.width - 8,
                     profileTop,
                     profile.width,
                     profile.height,
+                    undefined,
+                    "FAST",
                 );
             }
 
@@ -592,7 +639,7 @@
             addLogo();
 
             doc.save($trail.name + ".pdf");
-            lastExportPpi = printMapEffectivePpi(capture.pixelWidth, docImgWidth);
+            lastMapExportPpi = printMapEffectivePpi(capture.pixelWidth, docImgWidth);
         } catch (e) {
             if (mapToPrint !== map || !mapToPrint.getCanvas().isConnected) return;
             console.error(e);
@@ -765,20 +812,20 @@
             <Select
                 id="print-map-resolution"
                 name="print-map-resolution"
-                bind:value={selectedMapResolution}
-                items={mapResolutionOptions}
-                label={$_("print-map-resolution")}
+                bind:value={selectedPrintResolution}
+                items={printResolutionOptions}
+                label={$_("print-resolution")}
                 ariaDescribedBy="print-map-last-export"
                 disabled={printLoading}
             ></Select>
             <p
                 id="print-map-last-export"
                 class="text-xs"
-                class:mt-1={lastExportPpi !== undefined}
+                class:mt-1={lastMapExportPpi !== undefined}
                 role="status"
             >
-                {#if lastExportPpi !== undefined}
-                    {$_("print-map-last-export", { values: { ppi: lastExportPpi } })}
+                {#if lastMapExportPpi !== undefined}
+                    {$_("print-map-last-export", { values: { ppi: lastMapExportPpi } })}
                 {/if}
             </p>
         </div>

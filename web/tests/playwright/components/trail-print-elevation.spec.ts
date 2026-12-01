@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
@@ -15,6 +15,12 @@ const trail = {
     id: 'trail0000000001', name: 'Fixture trail', location: 'Fixture valley',
     lat: 47, lon: 8, distance: 4200, duration: 3600, elevation_gain: 560, elevation_loss: 265,
     expand: { gpx_data: `<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${track}</trkseg></trk></gpx>` },
+};
+// Long footer text and wide stats exercise the proportional PDF profile fit.
+const fittedTrail = {
+    ...trail,
+    distance: 150200, duration: 360000, elevation_gain: 10500, elevation_loss: 11400,
+    location: 'Fixture mountains / North ridge / Lower valley / West foothills / Southern plateau / High basin / Eastern spur / Upper pass',
 };
 
 // Mount the actual print page and map independently of SvelteKit's data loading.
@@ -34,7 +40,8 @@ async function buildFixture() {
                 if (id === '\0$app/env') return 'export const browser = true;';
                 if (id === '\0fixture:trail') return `
                     import { writable } from 'svelte/store';
-                    export const trail = writable(${JSON.stringify(trail)});
+                    export const trail = writable(location.search === '?fit-profile'
+                        ? ${JSON.stringify(fittedTrail)} : ${JSON.stringify(trail)});
                 `;
                 if (id === '\0fixture:entry') return `
                     import { mount, tick } from 'svelte';
@@ -65,10 +72,51 @@ async function buildFixture() {
                         gradients.get(this)?.stops.push({ offset, color });
                     };
 
+                    const chartId = 'elevation-profile-chart';
+                    const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+                    const capture = { attempts: [], failNext: false };
+                    let drawn;
+                    let exportDraws = 0;
+                    function raster() {
+                        const chart = Chart.getChart(chartId);
+                        const { canvas, currentDevicePixelRatio, config } = chart;
+                        const { width, height } = canvas.getBoundingClientRect();
+                        return {
+                            css: [width, height],
+                            logical: [chart.width, chart.height],
+                            pixels: [canvas.width, canvas.height],
+                            style: canvas.style.cssText,
+                            dpr: currentDevicePixelRatio,
+                            configuredDpr: config.options.devicePixelRatio ?? null,
+                        };
+                    }
+                    Chart.register({
+                        id: 'observeProfileRaster',
+                        afterDraw({canvas, ctx, config}) {
+                            if (canvas.id !== chartId) return;
+                            drawn = [canvas.width, canvas.height, ctx.getTransform().a];
+                            if (config.options.devicePixelRatio !== undefined) exportDraws++;
+                        },
+                    });
+                    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+                        if (this.id === chartId) {
+                            capture.attempts.push({ frame: raster(), drawn, exportDraws });
+                            exportDraws = 0;
+                            if (capture.failNext) {
+                                capture.failNext = false;
+                                throw new Error('Injected profile encoding failure');
+                            }
+                        }
+                        return toDataURL.apply(this, args);
+                    };
+
                     const target = document.getElementById('fixture');
                     if (location.pathname.endsWith('/print')) mount(Print, { target });
                     else mount(Map, { target, props: { trails: [get(trail)] } });
                     window.elevationFixture = {
+                        capture,
+                        raster,
+                        previewPng: () => toDataURL.call(Chart.getChart(chartId).canvas),
                         async toggleTheme() { toggleTheme(); await tick(); },
                         setTrack(gpx_data) {
                             trail.update(data => ({ ...data, expand: { ...data.expand, gpx_data } }));
@@ -143,8 +191,19 @@ type RenderedProfile = {
     plotWidth: number;
     borderWidth: number;
 };
+type RasterFrame = {
+    css: number[];
+    logical: number[];
+    pixels: number[];
+    style: string;
+    dpr: number;
+    configuredDpr: number | null;
+};
 type FixtureWindow = Window & {
     elevationFixture?: {
+        capture: { attempts: { frame: RasterFrame; drawn: number[]; exportDraws: number }[]; failNext: boolean };
+        raster: () => RasterFrame;
+        previewPng: () => string;
         toggleTheme: () => Promise<void>;
         setTrack: (gpx: string) => void;
         profile: () => RenderedProfile | undefined;
@@ -155,7 +214,7 @@ type FixtureWindow = Window & {
 let assets: Awaited<ReturnType<typeof buildFixture>>;
 test.beforeAll(async () => { assets = await buildFixture(); });
 
-async function openFixture(page: Page, theme: Theme, print: boolean) {
+async function openFixture(page: Page, theme: Theme, print: boolean, fitProfile = false) {
     page.on('pageerror', error => { throw error; });
     await page.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -183,7 +242,7 @@ async function openFixture(page: Page, theme: Theme, print: boolean) {
         }
         return route.fulfill({ status: 404 });
     });
-    await page.goto(`${origin}/map/trail/fixture/${trail.id}${print ? '/print' : ''}`);
+    await page.goto(`${origin}/map/trail/fixture/${trail.id}${print ? '/print' : ''}${fitProfile ? '?fit-profile' : ''}`);
 }
 
 function expectGradientFill({ fill, stroke, plotWidth }: RenderedProfile) {
@@ -208,6 +267,121 @@ async function expectFillPixels(page: Page) {
             }
         }
     }
+}
+
+async function expectChartInteraction(page: Page) {
+    const chart = page.locator('#elevation-profile-chart');
+    const marker = page.locator('#elevation-marker');
+    await chart.hover({ position: { x: 40, y: 50 } });
+    await expect(marker).toHaveCSS('opacity', '1');
+    const position = await marker.evaluate(el => getComputedStyle(el).transform);
+    await chart.hover({ position: { x: 150, y: 50 } });
+    await expect(marker).not.toHaveCSS('transform', position);
+    await page.getByRole('button', { name: 'Print!', exact: true }).hover();
+    await expect(marker).toHaveCSS('opacity', '0');
+}
+
+for (const { dpr, paper, mm, targetPpi } of [
+    { dpr: 1, paper: 'a4', mm: [210, 297], targetPpi: 300 },
+    { dpr: 2, paper: 'letter', mm: [215.9, 279.4], targetPpi: 300 },
+    { dpr: 2, paper: 'letter', mm: [215.9, 279.4], targetPpi: 150 },
+]) {
+    test.describe(`browser DPR ${dpr}`, () => {
+        test.use({ deviceScaleFactor: dpr });
+        test(`downloads a native ${targetPpi} ppi profile after an immediate change to ${paper}`, async ({ page }, testInfo) => {
+            await openFixture(page, 'light', true, true);
+            await expect.poll(() => page.evaluate(() => (window as FixtureWindow).elevationFixture?.profile())).toBeDefined();
+            await expect.poll(() => page.locator('#qrcode').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+            await page.evaluate(async () => {
+                const logo = new Image();
+                logo.src = '/imgs/logo_text_dark.png';
+                await logo.decode();
+            });
+            const button = page.getByRole('button', { name: 'Print!', exact: true });
+            const size = page.locator('#print-paper-size');
+            if (targetPpi === 150) await page.locator('#print-map-resolution').selectOption('compact');
+            const raster = () => page.evaluate(() => (window as FixtureWindow).elevationFixture!.raster());
+            const previewPng = () => page.evaluate(() => (window as FixtureWindow).elevationFixture!.previewPng());
+            const previewA4 = await raster();
+            if (paper === 'letter') {
+                await size.selectOption('letter');
+                await expect.poll(async () => (await raster()).css[0]).toBeGreaterThan(previewA4.css[0]);
+            }
+            const preview = await raster();
+            const png = await previewPng();
+            expect(preview).toMatchObject({ dpr, configuredDpr: null });
+            const downloads: string[] = [];
+            page.on('download', file => downloads.push(file.suggestedFilename()));
+
+            if (dpr === 1) {
+                await page.evaluate(() => { (window as FixtureWindow).elevationFixture!.capture.failNext = true; });
+                const failure = page.waitForEvent('console', message =>
+                    message.type() === 'error' && message.text().includes('Injected profile encoding failure'));
+                await button.click();
+                await failure;
+                await expect(button).toHaveAttribute('aria-busy', 'false');
+                expect(downloads).toHaveLength(0);
+                expect(await raster()).toEqual(preview);
+                expect(await previewPng()).toBe(png);
+                await expectChartInteraction(page);
+            }
+
+            await size.selectOption(paper === 'a4' ? 'letter' : 'a4');
+            await expect.poll(async () => (await raster()).css[0]).not.toBe(preview.css[0]);
+            const [download] = await Promise.all([
+                page.waitForEvent('download'),
+                size.evaluate((select: HTMLSelectElement, paper) => {
+                    select.value = paper;
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    document.querySelector<HTMLButtonElement>('.print-details button')!.click();
+                }, paper),
+            ]);
+            const path = testInfo.outputPath('profile.pdf');
+            await download.saveAs(path);
+            await expect(button).toHaveAttribute('aria-busy', 'false');
+            expect(await raster()).toEqual(preview);
+            expect(await previewPng()).toBe(png);
+            await expectChartInteraction(page);
+            expect(downloads).toEqual(['Fixture trail.pdf']);
+
+            // jsPDF paints the profile after the map and QR code. Read its
+            // placement in points and the native pixel size of that XObject.
+            const pdf = await readFile(path, 'latin1');
+            const mediaBox = pdf.match(/^\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]$/m);
+            expect(mediaBox!.slice(1).map(pt => Number(pt) * 25.4 / 72)).toEqual(mm.map(n => expect.closeTo(n, 6)));
+            const placements = [...pdf.matchAll(/^([\d.]+) 0 0 ([\d.]+) [-\d.]+ [-\d.]+ cm\n\/I2 Do$/gm)];
+            expect(placements).toHaveLength(1);
+            const points = placements[0].slice(1).map(Number);
+            expect(points[0] * 25.4 / 72).toBeLessThan(79.3);
+            expect(points[0] / points[1]).toBeCloseTo(preview.css[0] / preview.css[1], 6);
+            const imageDictionary = (id: string) =>
+                pdf.match(new RegExp(`^${id} obj\\n<<\\n([\\s\\S]+?)\\n>>\\nstream\\n`, 'm'))![1];
+            const profileImage = imageDictionary(pdf.match(/^\/I2 (\d+ 0) R$/m)![1]);
+            const mask = imageDictionary(profileImage.match(/^\/SMask (\d+ 0) R$/m)![1]);
+            for (const image of [profileImage, mask]) {
+                expect(image).toContain('/Filter /FlateDecode');
+            }
+            const pixels = profileImage.match(/^\/Width (\d+)\n\/Height (\d+)$/m)!.slice(1).map(Number);
+            for (const [axis, pt] of points.entries()) {
+                const minimum = Math.ceil(pt / 72 * targetPpi);
+                expect(pixels[axis]).toBeGreaterThanOrEqual(minimum);
+                expect(pixels[axis]).toBeLessThanOrEqual(minimum + 2);
+            }
+
+            const attempts = await page.evaluate(() => (window as FixtureWindow).elevationFixture!.capture.attempts);
+            expect(attempts).toHaveLength(dpr === 1 ? 2 : 1);
+            for (const { frame, drawn, exportDraws } of attempts) {
+                expect(frame).toMatchObject({ logical: preview.logical, pixels });
+                // Chart.js may round the transient CSS box; the restored preview above must match exactly.
+                frame.css.forEach((css, axis) => expect(Math.abs(css - preview.css[axis])).toBeLessThan(0.1));
+                if (targetPpi === 150) expect(frame.dpr).toBeLessThan(dpr);
+                else expect(frame.dpr).toBeGreaterThan(dpr);
+                expect(exportDraws).toBe(1);
+                expect(drawn.slice(0, 2)).toEqual(pixels);
+                expect(drawn[2]).toBeCloseTo(frame.dpr, 6);
+            }
+        });
+    });
 }
 
 for (const initialTheme of ['light', 'dark'] as const) {
