@@ -230,16 +230,43 @@ test('keeps keyboard focus and the chosen camera while exporting only once', asy
     await expectPortraitPdf(download, captures);
 });
 
-test('resizes the no-GPX print preview without moving the camera and preserves its export error', async ({ page }) => {
+async function expectPrintDownload(page: Page, path: string, ppi: number, hasProfile = false) {
+    const button = printButton(page);
+    const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 12_000 }),
+        button.click(),
+    ]);
+    expect(download.suggestedFilename()).toBe(`${trailName}.pdf`);
+    await download.saveAs(path);
+    const pdf = await readFile(path, 'latin1');
+    expect(pdf.startsWith('%PDF-')).toBe(true);
+    expect(pdf.trimEnd().endsWith('%%EOF')).toBe(true);
+    expect([...pdf.matchAll(/^<<\/Type \/Page$/gm)]).toHaveLength(1);
+    const images = [...pdf.matchAll(/^([\d.]+) 0 0 ([\d.]+) [-\d.]+ [-\d.]+ cm\n\/I(\d+) Do$/gm)];
+    // The profile, if shown, is drawn between the QR code and the logo.
+    expect(images.map(image => image[3])).toEqual(hasProfile ? ['0', '1', '2', '3'] : ['0', '1', '2']);
+    expect(Number(images[1][1]) * 25.4 / 72).toBeCloseTo(24);
+    expect(Number(images.at(-1)![1]) * 25.4 / 72).toBeCloseTo(32);
+    const mapId = pdf.match(/^\/I0 (\d+ 0) R$/m)?.[1];
+    const mapPixels = pdf.match(new RegExp(`^${mapId} obj\\n<<\\n/Type /XObject\\n/Subtype /Image\\n/Width (\\d+)$`, 'm'));
+    expect(mapPixels, 'the painted map is embedded in the PDF').not.toBeNull();
+    expect(Math.round(Number(mapPixels![1]) * 72 / Number(images[0][1]))).toBe(ppi);
+    await expect(page.locator('#print-map-last-export')).toHaveText(`Map in last export: ${ppi} ppi`);
+    await expect(button).toHaveAttribute('aria-busy', 'false');
+    await expect(button).toBeEnabled();
+    await expect(page.getByText('Error printing map', { exact: true })).toBeHidden();
+}
+
+test('resizes the no-GPX print preview without moving the camera and exports without a profile', async ({ page }, testInfo) => {
     await openPrintTrail(page, fixture.origin, false);
     const chosen = await chooseCamera(page);
     await orientation(page).selectOption('landscape');
     await waitForOrientation(page, true);
-    expect((await frame(page)).camera).toEqual(chosen);
+    const preview = await frame(page);
+    expect(preview.camera).toEqual(chosen);
 
-    const profile = page.locator('#elevation-profile-chart');
-    await expect(profile).toBeAttached();
-    await expect(profile).toBeHidden();
+    const profile = page.locator('#elevation-profile');
+    await expect(profile).toHaveCSS('display', 'none');
     await expect(page.locator('#ruler text').first()).toBeAttached();
     await expect.poll(() => page.locator('#qrcode').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     await page.evaluate(async () => {
@@ -248,16 +275,68 @@ test('resizes the no-GPX print preview without moving the camera and preserves i
         await logo.decode();
     });
 
+    const downloads: Download[] = [];
+    page.on('download', download => downloads.push(download));
+    await expectPrintDownload(page, testInfo.outputPath('no-gpx.pdf'), 300);
+    expect(downloads).toHaveLength(1);
+    await expect(profile).toHaveCSS('display', 'none');
+    expect(await frame(page)).toEqual(preview);
+});
+
+test('omits a GPX profile only while hidden with the map control', async ({ page }, testInfo) => {
+    await openPrintTrail(page, fixture.origin);
+    const profile = page.locator('#elevation-profile');
+    const chart = profile.locator('canvas');
+    const toggle = page.locator('#paper button:has(.fa-chart-line)');
+    await expect(chart).toBeVisible();
+    await toggle.click();
+    await expect(profile).toHaveCSS('display', 'none');
+    await page.locator('#print-map-resolution').selectOption('compact');
+    await waitForOrientation(page, false);
+    const hiddenPreview = await frame(page);
+    const downloads: Download[] = [];
+    page.on('download', download => downloads.push(download));
+
+    await expectPrintDownload(page, testInfo.outputPath('hidden-profile.pdf'), 150);
+    expect(downloads).toHaveLength(1);
+    await expect(profile).toHaveCSS('display', 'none');
+    expect(await frame(page)).toEqual(hiddenPreview);
+
+    await toggle.click();
+    await expect(chart).toBeVisible();
+    await waitForOrientation(page, false);
+    const shownPreview = await frame(page);
+    await expectPrintDownload(page, testInfo.outputPath('shown-profile.pdf'), 150, true);
+    expect(downloads).toHaveLength(2);
+    await expect(chart).toBeVisible();
+    expect(await frame(page)).toEqual(shownPreview);
+});
+
+test('fails export when the shown elevation profile has invalid dimensions', async ({ page }) => {
+    await openPrintTrail(page, fixture.origin);
+    const profile = page.locator('#elevation-profile');
+    const chart = profile.locator('canvas');
+    await expect(chart).toBeVisible();
+    // Make the chart box invalid without hiding the profile via the map control.
+    await chart.evaluate(canvas => { canvas.style.setProperty('width', '0px', 'important'); });
+    await expect.poll(() => chart.evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(0);
+    await expect(profile).not.toHaveCSS('display', 'none');
+
     const button = printButton(page);
+    const downloads: Download[] = [];
+    page.on('download', download => downloads.push(download));
     await Promise.all([
-        expect(page.waitForEvent('download', { timeout: 10_000 })).rejects.toThrow(/Timeout/),
         page.waitForEvent('console', {
             predicate: message => message.type() === 'error' &&
                 message.text().includes('Unable to render elevation profile at print resolution'),
-            timeout: 10_000,
+            timeout: 12_000,
         }),
-        page.getByText('Error printing map', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 }),
         button.click(),
     ]);
+    await expect(page.getByText('Error printing map', { exact: true })).toBeVisible();
     await expect(button).toHaveAttribute('aria-busy', 'false');
+    await expect(button).toBeEnabled();
+    await expect(orientation(page)).toBeEnabled();
+    await expect(page.locator('#print-map-last-export')).toBeEmpty();
+    expect(downloads).toHaveLength(0);
 });
