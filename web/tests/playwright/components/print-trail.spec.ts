@@ -230,10 +230,34 @@ test('keeps keyboard focus and the chosen camera while exporting only once', asy
     await expectPortraitPdf(download, captures);
 });
 
-test('resizes a print preview without GPX without changing its pitched camera', async ({ page }) => {
+test('resizes the no-GPX print preview without moving the camera and preserves its export error', async ({ page }) => {
     await openPrintTrail(page, fixture.origin, false);
     const chosen = await chooseCamera(page);
     await orientation(page).selectOption('landscape');
     await waitForOrientation(page, true);
     expect((await frame(page)).camera).toEqual(chosen);
+
+    const profile = page.locator('#elevation-profile-chart');
+    await expect(profile).toBeAttached();
+    await expect(profile).toBeHidden();
+    await expect(page.locator('#ruler text').first()).toBeAttached();
+    await expect.poll(() => page.locator('#qrcode').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await page.evaluate(async () => {
+        const logo = new Image();
+        logo.src = '/imgs/logo_text_dark.png';
+        await logo.decode();
+    });
+
+    const button = printButton(page);
+    await Promise.all([
+        expect(page.waitForEvent('download', { timeout: 10_000 })).rejects.toThrow(/Timeout/),
+        page.waitForEvent('console', {
+            predicate: message => message.type() === 'error' &&
+                message.text().includes('Unable to render elevation profile at print resolution'),
+            timeout: 10_000,
+        }),
+        page.getByText('Error printing map', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 }),
+        button.click(),
+    ]);
+    await expect(button).toHaveAttribute('aria-busy', 'false');
 });

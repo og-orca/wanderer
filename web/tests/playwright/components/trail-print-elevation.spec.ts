@@ -281,6 +281,58 @@ async function expectChartInteraction(page: Page) {
     await expect(marker).toHaveCSS('opacity', '0');
 }
 
+function pdfImagePlacement(pdf: string, image: string) {
+    const placements = [...pdf.matchAll(new RegExp(`^([\\d.]+) 0 0 ([\\d.]+) ([-\\d.]+) ([-\\d.]+) cm\\n/${image} Do$`, 'gm'))];
+    expect(placements, `Expected one jsPDF placement for ${image}`).toHaveLength(1);
+    const [width, height, left, bottom] = placements[0].slice(1).map(pt => Number(pt) * 25.4 / 72);
+    return { width, height, left, bottom };
+}
+
+test('exports the full preview profile box when there is room in landscape', async ({ page }, testInfo) => {
+    await openFixture(page, 'light', true);
+    const chart = page.locator('#paper #elevation-profile-chart');
+    await expect(chart).toBeVisible();
+    const preview = () => chart.evaluate(el => {
+        const paper = el.closest('#paper')!;
+        const chart = el.getBoundingClientRect();
+        const map = paper.querySelector('canvas.maplibregl-canvas')!.getBoundingClientRect();
+        return {
+            pageWidth: paper.getBoundingClientRect().width,
+            width: chart.width,
+            height: chart.height,
+            gap: Math.max(0, chart.top - map.bottom),
+        };
+    });
+    const portrait = await preview();
+    await page.locator('#print-orientation').selectOption('landscape');
+    await expect.poll(async () => (await preview()).width).toBeGreaterThan(portrait.width);
+    await expect.poll(() => page.locator('#qrcode').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await page.evaluate(async () => {
+        const logo = new Image();
+        logo.src = '/imgs/logo_text_dark.png';
+        await logo.decode();
+    });
+
+    const layout = await preview();
+    expect(layout.width / layout.pageWidth).toBeGreaterThan(0.5);
+    const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Print!', exact: true }).click(),
+    ]);
+    const path = testInfo.outputPath('landscape.pdf');
+    await download.saveAs(path);
+    const pdf = await readFile(path, 'latin1');
+    // jsPDF paints the map first and the profile after the QR code.
+    const map = pdfImagePlacement(pdf, 'I0');
+    const profile = pdfImagePlacement(pdf, 'I2');
+    const mmPerCssPixel = 297 / layout.pageWidth;
+    expect(profile.width).toBeCloseTo(layout.width * mmPerCssPixel, 5);
+    expect(profile.height).toBeCloseTo(layout.height * mmPerCssPixel, 5);
+    expect(profile.left + profile.width).toBeCloseTo(297 - 8, 5);
+    expect(map.bottom - (profile.bottom + profile.height)).toBeCloseTo(layout.gap * mmPerCssPixel, 5);
+    expect(await preview()).toEqual(layout);
+});
+
 for (const { dpr, paper, mm, targetPpi } of [
     { dpr: 1, paper: 'a4', mm: [210, 297], targetPpi: 300 },
     { dpr: 2, paper: 'letter', mm: [215.9, 279.4], targetPpi: 300 },
@@ -349,11 +401,14 @@ for (const { dpr, paper, mm, targetPpi } of [
             const pdf = await readFile(path, 'latin1');
             const mediaBox = pdf.match(/^\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]$/m);
             expect(mediaBox!.slice(1).map(pt => Number(pt) * 25.4 / 72)).toEqual(mm.map(n => expect.closeTo(n, 6)));
-            const placements = [...pdf.matchAll(/^([\d.]+) 0 0 ([\d.]+) [-\d.]+ [-\d.]+ cm\n\/I2 Do$/gm)];
-            expect(placements).toHaveLength(1);
-            const points = placements[0].slice(1).map(Number);
-            expect(points[0] * 25.4 / 72).toBeLessThan(79.3);
-            expect(points[0] / points[1]).toBeCloseTo(preview.css[0] / preview.css[1], 6);
+            const profileBox = pdfImagePlacement(pdf, 'I2');
+            const paperWidth = await page.locator('#paper').evaluate(el => el.getBoundingClientRect().width);
+            expect(profileBox.width).toBeLessThan(preview.css[0] * mm[0] / paperWidth);
+            expect(profileBox.width / profileBox.height).toBeCloseTo(preview.css[0] / preview.css[1], 6);
+            // The location reaches the logo's column in these fixtures. The
+            // fitted chart ends 5 mm before the latest safe separator.
+            const logo = pdfImagePlacement(pdf, 'I3');
+            expect(profileBox.bottom - (logo.bottom + logo.height)).toBeCloseTo(5 + 11 + 2, 6);
             const imageDictionary = (id: string) =>
                 pdf.match(new RegExp(`^${id} obj\\n<<\\n([\\s\\S]+?)\\n>>\\nstream\\n`, 'm'))![1];
             const profileImage = imageDictionary(pdf.match(/^\/I2 (\d+ 0) R$/m)![1]);
@@ -362,8 +417,8 @@ for (const { dpr, paper, mm, targetPpi } of [
                 expect(image).toContain('/Filter /FlateDecode');
             }
             const pixels = profileImage.match(/^\/Width (\d+)\n\/Height (\d+)$/m)!.slice(1).map(Number);
-            for (const [axis, pt] of points.entries()) {
-                const minimum = Math.ceil(pt / 72 * targetPpi);
+            for (const [axis, sizeMm] of [profileBox.width, profileBox.height].entries()) {
+                const minimum = Math.ceil(sizeMm / 25.4 * targetPpi);
                 expect(pixels[axis]).toBeGreaterThanOrEqual(minimum);
                 expect(pixels[axis]).toBeLessThanOrEqual(minimum + 2);
             }

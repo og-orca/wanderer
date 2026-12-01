@@ -295,7 +295,6 @@
                 "FAST",
             );
             let currentHeight = docImgHeight + 11;
-            const profileTop = docImgHeight + 6;
 
             // Waypoints
             const canvasContainer = mapToPrint.getCanvasContainer();
@@ -353,7 +352,8 @@
 
             // Distance
             currentHeight += 5;
-            let currentWidth = 8 + 24 + 4;
+            const detailsLeft = 8 + 24 + 4;
+            let currentWidth = detailsLeft;
             doc.setFontSize(9);
             doc.setTextColor(107, 114, 128);
             doc.setFont("fa-solid-900", "normal");
@@ -399,15 +399,13 @@
             doc.text("\ue097", currentWidth, currentHeight);
             currentWidth += doc.getTextWidth("\ue098") + 2;
             doc.setFont("IBMPlexSans-Regular", "normal");
-            doc.text(
-                formatElevation($trail.elevation_loss),
-                currentWidth,
-                currentHeight,
-            );
+            const elevationLoss = formatElevation($trail.elevation_loss);
+            doc.text(elevationLoss, currentWidth, currentHeight);
+            let detailsRight = currentWidth + doc.getTextWidth(elevationLoss);
 
             // Ruler
             currentHeight += 6;
-            currentWidth = 8 + 24 + 4;
+            currentWidth = detailsLeft;
             doc.setTextColor(0, 0, 0);
             for (let i = 0; i < rulerSegments.length; i++) {
                 const segment = rulerSegments[i];
@@ -432,6 +430,7 @@
                 if (i == rulerSegments.length - 1) {
                     const endLabel = rulerLabels[i + 1].textContent ?? "";
                     textWidth = doc.getTextWidth(endLabel);
+                    detailsRight = Math.max(detailsRight, currentWidth + textWidth / 2);
                     doc.text(
                         endLabel,
                         currentWidth - textWidth / 2,
@@ -445,11 +444,9 @@
             // Scale
             currentHeight += 12;
             doc.setFillColor(255, 255, 255);
-            doc.text(
-                `Scale:  1 : ${Math.round(scale)}`,
-                8 + 24 + 4,
-                currentHeight,
-            );
+            const scaleLabel = `Scale:  1 : ${Math.round(scale)}`;
+            doc.text(scaleLabel, detailsLeft, currentHeight);
+            detailsRight = Math.max(detailsRight, detailsLeft + doc.getTextWidth(scaleLabel));
 
             const title = { text: $trail.name, x: 8, offset: 6 };
             const location = {
@@ -468,15 +465,28 @@
                 "elevation-profile-chart",
             ) as HTMLCanvasElement;
             const dimensions = elevationChartCanvas.getBoundingClientRect();
-            const ratio = dimensions.height / dimensions.width;
-
             // Use the complete image box, not just the plotted area.
+            const profileWidth = dimensions.width * mmPerCssPixel;
+            const profileHeight = dimensions.height * mmPerCssPixel;
+            if (
+                !Number.isFinite(profileWidth) || profileWidth <= 0 ||
+                !Number.isFinite(profileHeight) || profileHeight <= 0
+            ) {
+                // A hidden profile still uses the existing export error path.
+                throw new Error("Unable to render elevation profile at print resolution");
+            }
+            const previewGap = dimensions.top - mapCanvas.getBoundingClientRect().bottom;
+            const profileTop = mapTop + docImgHeight + Math.max(0, previewGap * mmPerCssPixel);
+            const profileRight = width - 8;
+            // Leave 1 mm beside the PDF details; ruler labels can extend past the preview column.
+            const availableWidth = profileRight - detailsRight - 1;
             let profile = {
-                width: 79.3,
-                height: 79.3 * ratio,
+                width: 0,
+                height: 0,
                 separatorY: currentHeight + 5,
             };
-            if (Number.isFinite(profile.height) && profile.height > 0) {
+            if (availableWidth > 0) {
+                const horizontalFit = Math.min(1, availableWidth / profileWidth);
                 const clearance = 2;
                 const linePitch = doc.getLineHeight() / doc.internal.scaleFactor;
                 const footerLimit = ({ text, x, offset }: typeof title) =>
@@ -496,7 +506,11 @@
                 doc.setFont("IBMPlexSans-Regular", "normal");
 
                 profile = fitPdfElevationProfile(
-                    { top: profileTop, width: profile.width, height: profile.height },
+                    {
+                        top: profileTop,
+                        width: profileWidth * horizontalFit,
+                        height: profileHeight * horizontalFit,
+                    },
                     profile.separatorY,
                     Math.min(titleLimit, locationLimit),
                 );
@@ -505,7 +519,7 @@
                 doc.addImage(
                     captureElevationProfile(elevationChartCanvas, profile, targetPpi),
                     "PNG",
-                    width - profile.width - 8,
+                    profileRight - profile.width,
                     profileTop,
                     profile.width,
                     profile.height,
