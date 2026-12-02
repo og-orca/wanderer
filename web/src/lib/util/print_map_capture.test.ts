@@ -15,6 +15,11 @@ function fixture() {
     let lossHandled = false;
     const handlers = new Map<string, Set<() => void>>();
     const fire = (name: string) => handlers.get(name)?.forEach((listener) => listener());
+    const on = (name: string, listener: () => void) => {
+        if (!handlers.has(name)) handlers.set(name, new Set());
+        handlers.get(name)!.add(listener);
+    };
+    const off = (name: string, listener: () => void) => handlers.get(name)?.delete(listener);
     const gl = {
         MAX_VIEWPORT_DIMS: "viewport", MAX_TEXTURE_SIZE: "texture", MAX_RENDERBUFFER_SIZE: "renderbuffer",
         getParameter: (param: keyof typeof limits) => limits[param],
@@ -23,9 +28,13 @@ function fixture() {
     };
     const canvas = {
         width: 800, height: 600,
+        style: { width: "800px", height: "600px" },
         getContext: () => gl,
         toDataURL: vi.fn(() => png),
         ownerDocument: {
+            hidden: false,
+            addEventListener: on,
+            removeEventListener: off,
             createElement: () => ({
                 getContext: () => ({
                     drawImage() {},
@@ -39,17 +48,21 @@ function fixture() {
         getCanvas: () => canvas,
         getContainer: () => viewport,
         getPixelRatio: () => override ?? device.dpr,
+        loaded: vi.fn(() => true),
+        isMoving: vi.fn(() => false),
         setPixelRatio: vi.fn((ratio: number | null) => {
             override = ratio;
             map.resize();
         }),
-        resize() {
+        resize: vi.fn(() => {
             if (lossHandled) return;
             const allocate = () => {
                 const ratio = Math.min(map.getPixelRatio(),
                     map._maxCanvasSize[0] / viewport.clientWidth, map._maxCanvasSize[1] / viewport.clientHeight);
                 canvas.width = Math.round(viewport.clientWidth * ratio);
                 canvas.height = Math.round(viewport.clientHeight * ratio);
+                canvas.style.width = `${canvas.width / ratio}px`;
+                canvas.style.height = `${canvas.height / ratio}px`;
                 const bufferRatio = lost ? 0 : Math.min(ratio, device.bufferWidth / viewport.clientWidth);
                 gl.drawingBufferWidth = Math.round(viewport.clientWidth * bufferRatio);
                 gl.drawingBufferHeight = Math.round(viewport.clientHeight * bufferRatio);
@@ -61,12 +74,9 @@ function fixture() {
             }
             visible = false;
             fire("resize");
-        },
-        on: (name: string, listener: () => void) => {
-            if (!handlers.has(name)) handlers.set(name, new Set());
-            handlers.get(name)!.add(listener);
-        },
-        off: (name: string, listener: () => void) => handlers.get(name)?.delete(listener),
+        }),
+        on,
+        off,
         triggerRepaint: vi.fn(),
     };
 
@@ -77,7 +87,12 @@ function fixture() {
     }
 
     return {
-        canvas, map, viewport, limits, device, paint, fire,
+        canvas, map, viewport, limits, device, gl, paint, fire,
+        get painted() { return visible; },
+        setHidden(hidden: boolean) {
+            canvas.ownerDocument.hidden = hidden;
+            fire("visibilitychange");
+        },
         async startExport() { paint(); },
         loseContext(handled: boolean) {
             lost = true;
@@ -111,11 +126,125 @@ describe("print map capture", () => {
         expect(printMapEffectivePpi(pixels, mm)).toBe(ppi);
     });
 
-    it("requires a fresh render before idle, even after a same-size resize", async () => {
+    it.each([false, true])("uses the retained preview at the deadline if nothing repaints (tab hidden: %s)", async (hidden) => {
         const f = fixture();
+        f.device.dpr = 1.25;
+        f.viewport.clientWidth = 801;
+        f.map.resize();
+        f.map.resize.mockClear();
+        f.paint();
+        const capture = f.capture();
+
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(1);
+        expect(f.canvas.width).toBe(3319);
+        expect(f.painted).toBe(false);
+        expect(f.map.resize).toHaveBeenCalledTimes(1); // only the export resize so far
+        if (hidden) f.setHidden(true);
+        await vi.advanceTimersByTimeAsync(3499);
+        expect(f.map.setPixelRatio).toHaveBeenCalledTimes(1); // still waiting for HD
+        await vi.advanceTimersByTimeAsync(1);
+
+        await expect(capture).resolves.toEqual({ image: png, pixelWidth: 1001, width: 801, height: 600 });
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(1);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[3319 / 801], [null]]);
+        expect(f.canvas.width).toBe(1001);
+        f.expectCleanup();
+    });
+
+    it("finishes at 300 ppi when the tab returns and HD reaches idle", async () => {
+        const f = fixture();
+        f.paint();
+        const capture = f.capture();
+        f.setHidden(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[target]]);
+        f.setHidden(false);
+        f.paint();
+
+        await expect(capture).resolves.toMatchObject({ pixelWidth: 3319 });
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(2);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[target], [null]]);
+        f.expectCleanup();
+    });
+
+    it.each([
+        ["loaded and stationary", true, false, 800, 1],
+        ["still loading", false, false, 3319, 2],
+        ["moving", true, true, 3319, 2],
+    ] as const)("handles painted-only HD at the deadline when the retained preview is %s", async (_state, loaded, moving, pixels, encodes) => {
+        const f = fixture();
+        f.map.loaded.mockReturnValue(loaded);
+        f.map.isMoving.mockReturnValue(moving);
+        f.paint(loaded && !moving);
+        const capture = f.capture();
+        f.paint(false);
+        await vi.advanceTimersByTimeAsync(3500);
+
+        await expect(capture).resolves.toMatchObject({ pixelWidth: pixels });
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(encodes);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[target], [null]]);
+        f.expectCleanup();
+    });
+
+    it.each([true, false])("starts HD when already hidden (returns before deadline: %s)", async (returns) => {
+        const f = fixture();
+        f.device.dpr = 1.25;
+        f.map.resize();
+        f.paint();
+        f.setHidden(true);
+        const capture = f.capture();
+
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(1);
+        expect(f.canvas.width).toBe(3319);
+        expect(f.painted).toBe(false);
+        await vi.advanceTimersByTimeAsync(returns ? 1000 : 3499);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[target]]);
+        if (returns) {
+            f.setHidden(false);
+            f.paint();
+        } else await vi.advanceTimersByTimeAsync(1);
+
+        await expect(capture).resolves.toEqual({ image: png, pixelWidth: returns ? 3319 : 1000, width: 800, height: 600 });
+        expect(f.canvas.toDataURL).toHaveBeenCalledTimes(returns ? 2 : 1);
+        expect(f.map.setPixelRatio.mock.calls).toEqual([[target], [null]]);
+        expect(f.canvas.width).toBe(1000);
+        f.expectCleanup();
+    });
+
+    it.each(["blank", "old layout", "ambiguous CSS rounding", "mismatched buffer", "bad PNG"])(
+        "does not retain a %s preview on tab switch", async (invalid) => {
+            const f = fixture();
+            if (invalid === "ambiguous CSS rounding") {
+                f.device.dpr = 0.8;
+                f.viewport.clientWidth = 802;
+                f.map.resize(); // 642 device pixels, styled as 802.5 CSS pixels
+                f.viewport.clientWidth = 803;
+            }
+            if (invalid === "old layout") f.viewport.clientHeight = 500;
+            if (invalid === "mismatched buffer") f.gl.drawingBufferHeight = 500;
+            if (invalid === "bad PNG") f.canvas.toDataURL.mockReturnValueOnce("data:,");
+            if (invalid !== "blank") f.paint();
+
+            const result = expect(f.capture()).rejects.toThrow("did not render an image");
+            f.setHidden(true);
+            await vi.advanceTimersByTimeAsync(900);
+            expect(f.map.setPixelRatio).toHaveBeenCalledTimes(1); // no frame to fall back to
+            await Promise.all([result, vi.advanceTimersByTimeAsync(3500)]);
+            expect(f.canvas.toDataURL).toHaveBeenCalledTimes(invalid === "bad PNG" ? 1 : 0);
+            expect(f.map.setPixelRatio).toHaveBeenLastCalledWith(null);
+            f.expectCleanup();
+        },
+    );
+
+    it("requires a fresh render for a new layout and after a same-size export resize", async () => {
+        const f = fixture();
+        f.paint();
+        f.viewport.clientHeight = 590;
         const capture = f.capture();
         f.fire("idle");
         await Promise.resolve();
+        expect(f.canvas.toDataURL).not.toHaveBeenCalled();
+        expect(f.canvas.height).toBe(590);
         expect(f.map.setPixelRatio).not.toHaveBeenCalled();
         await f.startExport();
         f.paint(false);
@@ -125,7 +254,7 @@ describe("print map capture", () => {
         expect(f.canvas.toDataURL).toHaveBeenCalledTimes(1);
         expect(f.canvas.width).toBe(3319);
         f.paint();
-        await expect(capture).resolves.toEqual({ image: png, pixelWidth: 3319, width: 800, height: 600 });
+        await expect(capture).resolves.toEqual({ image: png, pixelWidth: 3319, width: 800, height: 590 });
         expect(f.map.setPixelRatio.mock.calls).toEqual([[target], [null]]);
         expect(f.canvas.width).toBe(800);
         f.expectCleanup();
@@ -258,17 +387,22 @@ describe("print map capture", () => {
         expect(f.canvas.width).toBe(750);
     });
 
-    it.each(["removed", "viewport changed"])("rejects a map that was %s and cleans up", async (reason) => {
+    it.each(["removed", "viewport changed", "viewport changed on tab switch"])("rejects when %s and cleans up", async (reason) => {
         const f = fixture();
+        f.paint();
         const capture = f.capture();
-        await f.startExport();
+        const result = expect(capture).rejects.toThrow(reason === "removed" ? reason : "viewport changed");
         if (reason === "removed") f.fire("remove");
         else {
             f.viewport.clientWidth++;
             f.map.resize();
-            f.paint();
+            if (reason === "viewport changed on tab switch") {
+                f.setHidden(true);
+                expect(vi.getTimerCount()).toBe(1); // the saved frame no longer fits
+                await vi.advanceTimersByTimeAsync(3500);
+            } else f.paint();
         }
-        await expect(capture).rejects.toThrow(reason);
+        await result;
         expect(f.map.setPixelRatio.mock.calls).toEqual(reason === "removed" ? [[target]] : [[target], [null]]);
         f.expectCleanup();
     });
