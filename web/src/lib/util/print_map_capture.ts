@@ -13,10 +13,10 @@ export function printMapEffectivePpi(pixelWidth: number, widthMm: number): numbe
 }
 
 type Frame = { image: string; pixelWidth: number };
-type ReadyFrame = { frame: Frame; idle: boolean };
+type ReadyFrame = { frame: Frame; settled: boolean };
 
-// A resize (even to the same dimensions) clears the backing store. Require a
-// render after the last resize, preferably followed by idle (tiles and fades).
+// Resizing can clear the backing store even without a layout change. Require
+// a render after the last resize, preferably followed by idle (tiles and fades).
 function waitForFrame(
     map: Map,
     signal: AbortSignal,
@@ -45,7 +45,7 @@ function waitForFrame(
         function finish(ready?: "idle" | "painted") {
             cleanup();
             const frame = ready && !signal.aborted ? read() : undefined;
-            resolve(frame && { frame, idle: ready === "idle" });
+            resolve(frame && { frame, settled: ready === "idle" });
         }
 
         map.on("render", render);
@@ -64,6 +64,20 @@ function waitForFrame(
 function hasDrawingBuffer(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): boolean {
     return !gl.isContextLost() && canvas.width > 0 && canvas.height > 0 &&
         canvas.width === gl.drawingBufferWidth && canvas.height === gl.drawingBufferHeight;
+}
+
+function canvasMatchesLayout(canvas: HTMLCanvasElement, width: number, height: number): boolean {
+    const matches = (size: number, css: string, pixels: number) => {
+        if (!pixels || !css.endsWith("px")) return false;
+        // MapLibre styles the canvas at rounded backing pixels / effective DPR.
+        // Allow pixel rounding and CSS serialization, but not another integer layout size.
+        const styledSize = Number.parseFloat(css);
+        const rounding = styledSize / (2 * pixels) + 0.01;
+        const offset = Math.abs(styledSize - size);
+        return offset <= rounding && offset + rounding < 1;
+    };
+    return matches(width, canvas.style.width, canvas.width) &&
+        matches(height, canvas.style.height, canvas.height);
 }
 
 function readFrame(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): Frame | undefined {
@@ -97,8 +111,9 @@ export async function capturePrintMap(map: Map, pdfWidthMm: number, ppi: number)
     if (!gl || gl.isContextLost()) throw new Error("No WebGL context for the print map");
 
     const container = map.getContainer();
-    let width: number;
-    let height: number;
+    const { clientWidth: width, clientHeight: height } = container;
+    if (!width || !height) throw new Error("The print map has no layout");
+
     const sameLayout = () => width === container.clientWidth && height === container.clientHeight;
     const read = () => sameLayout() ? readFrame(canvas, gl) : undefined;
     let preview: ReadyFrame | undefined;
@@ -118,16 +133,19 @@ export async function capturePrintMap(map: Map, pdfWidthMm: number, ppi: number)
     map.on("webglcontextlost", stopWaiting);
 
     try {
-        // The caller has flushed Svelte. Don't rely on ResizeObserver having
-        // applied the new paper dimensions, and don't refit the camera here.
-        map.resize();
-        width = container.clientWidth;
-        height = container.clientHeight;
-        if (!width || !height) throw new Error("The print map has no layout");
-
-        if (!gl.isContextLost()) {
-            previewCanvasLimit = map._maxCanvasSize;
-            preview = await waitForFrame(map, interrupted.signal, read, PREVIEW_WAIT_MS, true);
+        // Retain the painted preview before any resize can clear it, but
+        // only if MapLibre has applied the current layout.
+        const frame = canvasMatchesLayout(canvas, width, height) ? read() : undefined;
+        if (frame) {
+            // For an existing frame, use public style/source and camera
+            // readiness as a proxy for a settled preview, not an idle event.
+            preview = { frame, settled: map.loaded() && !map.isMoving() };
+        } else if (!interrupted.signal.aborted && !gl.isContextLost()) {
+            map.resize();
+            if (!gl.isContextLost()) {
+                previewCanvasLimit = map._maxCanvasSize;
+                preview = await waitForFrame(map, interrupted.signal, read, PREVIEW_WAIT_MS, true);
+            }
         }
 
         if (!interrupted.signal.aborted && !gl.isContextLost() && sameLayout()) {
@@ -147,8 +165,8 @@ export async function capturePrintMap(map: Map, pdfWidthMm: number, ppi: number)
                 // Let MapLibre clamp further and keep its current tiles.
                 map.setPixelRatio(ratio);
                 if (hasDrawingBuffer(canvas, gl)) {
-                    // Prefer an idle preview to a painted-only export at the deadline.
-                    exported = await waitForFrame(map, interrupted.signal, read, PRINT_WAIT_MS, !preview?.idle);
+                    // Prefer a settled preview to a painted-only export at the deadline.
+                    exported = await waitForFrame(map, interrupted.signal, read, PRINT_WAIT_MS, !preview?.settled);
                 }
             } catch (error) {
                 exportError = error;
